@@ -159,7 +159,25 @@ the folder you started in.
 | 1 | findings |
 | 2 | error, or the scan was incomplete (even if it found something) |
 
-A limit reached, a request that failed, a refused address or a start page that
+Fixed limits keep a hostile page from stalling the scan:
+
+| Limit | Value |
+|-------|-------|
+| link or URL length | 2000 characters |
+| folder depth asked for | 20 |
+| links per page | 2000 |
+| forms | 50 per page, 200 per scan |
+| fields per form | 200 (a bigger form is not sent) |
+| field name, field value | 200 and 10000 characters |
+| parameters tested per form or link | 40 |
+| distinct links queued | 2000 |
+| "Left alone" lines | 50, the rest counted |
+
+The time limit covers reading and parsing pages as well as requests. That uses
+Unix timers, so use Linux or macOS.
+
+A limit reached, a request that failed or that the server would not take (413,
+414, 429, 431), a refused address or a start page that
 answers 400 or higher makes a scan incomplete. The report says why.
 
 </details>

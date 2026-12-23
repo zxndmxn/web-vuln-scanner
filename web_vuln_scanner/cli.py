@@ -24,7 +24,7 @@ NOTE = "This covers five kinds of hole on the pages it reached. It is not proof 
 
 def clean(text, limit=500):
     """Make untrusted text safe to print: no control, format or bidi characters."""
-    text = "".join(c if c.isprintable() else "?" for c in str(text))
+    text = "".join(c if c.isprintable() else "?" for c in str(text)[:limit + 1])
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 

@@ -1,13 +1,16 @@
 """Crawl one origin and run the checks on what it finds."""
 
+import signal
+import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from . import checks, netguard
 from .checks import CONFIRMED, POSSIBLE, Finding
-from .client import BadURL, Client, OutOfTime, RequestFailed, parse
+from .client import MAX_URL, BadURL, Client, OutOfTime, RequestFailed, parse
 from .page import Page, risky
 
 MAX_PAGES = 50
@@ -15,7 +18,12 @@ MAX_SECONDS = 300.0
 DELAY = 0.5
 MAX_QUEUE = 2000
 MAX_PARAMS = 40
-MAX_FORMS = 50
+MAX_FORMS = 200                                       # per scan
+MAX_DEPTH = 20
+# The server would not take the request, so nothing was tested by it.
+_REFUSED = (413, 414, 429, 431)
+MAX_LEFT = 50                                         # lines listed under "Left alone"
+MAX_REASONS = 20                                      # lines listed under "SCAN INCOMPLETE"
 # Never put a test value here: these carry credentials or tokens.
 _SECRET = ("password", "passwd", "pwd", "csrf", "token", "secret")
 
@@ -42,9 +50,35 @@ class Report:
                 "skipped": self.skipped, "requests": self.requests}
 
 
-def _add(items, value):
-    if value not in items:
-        items.append(value)
+@contextmanager
+def alarm(seconds):
+    """Raise OutOfTime in whatever is running: parsing and regexes too, not only requests.
+
+    Needs Unix timers and the main thread. Without them only requests are timed.
+    """
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def ring(*_):
+        raise OutOfTime
+
+    before = signal.signal(signal.SIGALRM, ring)
+    try:
+        # Repeats, in case one is raised somewhere that drops exceptions.
+        signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.01), 0.5)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def _listed(items, limit):
+    """The first few of an ordered set, and a count of the rest."""
+    shown = list(items)[:limit]
+    if len(items) > limit:
+        shown.append(f"... and {len(items) - limit} more, not listed")
+    return shown
 
 
 class Scanner:
@@ -58,15 +92,19 @@ class Scanner:
         self.seen = {self._key(self.start)}
         self.tested = set()
         self.headers = {}                             # missing set -> urls
+        # Dicts used as ordered sets: adding stays quick however many there are.
+        self.skipped, self.incomplete = {}, {}
+        self.form_keys, self.found, self.elsewhere = set(), set(), set()
 
     def run(self):
         try:
-            first = True
-            while self.queue:
-                if len(self.report.pages) >= self.max_pages:
-                    raise PageLimit
-                self._visit(self.queue.popleft(), first)
-                first = False
+            with alarm(self.client.deadline - time.monotonic()):
+                first = True
+                while self.queue:
+                    if len(self.report.pages) >= self.max_pages:
+                        raise PageLimit
+                    self._visit(self.queue.popleft(), first)
+                    first = False
         except PageLimit:
             self._incomplete(f"page limit of {self.max_pages} reached (--max-pages)")
         except OutOfTime:
@@ -79,11 +117,26 @@ class Scanner:
                 "missing-headers", CONFIRMED, urls[0], "GET", None,
                 f"the response has no {', '.join(missing)}{more}"))
         self.report.findings.sort(key=lambda f: (f.confidence != CONFIRMED, f.check, f.url))
+        if len(self.skipped) > MAX_LEFT:
+            self._incomplete(f"more than {MAX_LEFT} things were left alone, the rest are only counted")
+        self.report.skipped = _listed(self.skipped, MAX_LEFT)
+        if self.elsewhere:
+            self.report.skipped.append(f"{len(self.elsewhere)} links to other hosts or ports: not followed")
+        self.report.incomplete = _listed(self.incomplete, MAX_REASONS)
         self.report.requests = self.client.count
         return self.report
 
     def _incomplete(self, why):
-        _add(self.report.incomplete, why)
+        self.incomplete[why] = None
+
+    def _skip(self, why):
+        self.skipped[why] = None
+
+    def _too_long(self, link):
+        if len(link) <= MAX_URL:
+            return False
+        self._incomplete(f"a link longer than {MAX_URL} characters was not followed")
+        return True
 
     # --- crawling ------------------------------------------------------------
 
@@ -95,17 +148,30 @@ class Scanner:
 
     def _resolve(self, base, link):
         """The path on this origin that link points to, or None."""
+        # As a browser does: drop tabs and line breaks, encode spaces, read \ as /.
+        link = link.strip().split("#")[0]
+        if self._too_long(link):
+            return None
+        link = link.translate({9: None, 10: None, 13: None, 32: "%20", 92: "/"})
         try:
-            absolute = urljoin(base, link.strip().split("#")[0])
+            absolute = urljoin(base, link)
+            if urlsplit(absolute).scheme.lower() not in ("http", "https"):
+                return None                           # mailto:, javascript: and the like
+            if self._too_long(absolute):
+                return None
             origin, target = parse(absolute)
         except (BadURL, ValueError):
+            self._skip(f"link {link[:100]}: could not be read")
             return None
-        return target if origin == self.origin else None
+        if origin != self.origin:
+            self.elsewhere.add(absolute)
+            return None
+        return None if self._too_long(target) else target
 
     def _enqueue(self, target, text=""):
         word = risky(target, text)
         if word:
-            _add(self.report.skipped, f"link {target}: looks like it changes something ({word})")
+            self._skip(f"link {target}: looks like it changes something ({word})")
             return
         key = self._key(target)
         if key in self.seen:
@@ -126,8 +192,7 @@ class Scanner:
         self.report.pages.append(url)
         if first and response.status >= 400:
             self._incomplete(f"the start page answered {response.status}")
-        if response.truncated and response.is_html:
-            self._incomplete(f"{url}: only the first part of a very large page was read")
+        self._check_whole(url, response)
 
         location = response.headers.get("Location")
         if 300 <= response.status < 400 and location:
@@ -138,7 +203,7 @@ class Scanner:
                 self._incomplete(f"the start page redirects to {location}, off the given host and "
                                  "port: refused, nothing was sent there")
             else:
-                _add(self.report.skipped, f"redirect to {location}: off the given host and port")
+                self._skip(f"redirect to {location[:200]}: not followed")
 
         if 200 <= response.status < 300 and response.is_html:
             missing = tuple(checks.missing_headers(response, self.origin.scheme == "https"))
@@ -155,6 +220,10 @@ class Scanner:
 
         page = Page(response.body) if response.is_html else None
         if page:
+            for why in page.cut:
+                self._incomplete(f"{url}: {why}")
+            if page.broken:
+                self._incomplete(f"{url}: the HTML could not be read to the end")
             try:
                 base = urljoin(url, page.base) if page.base else url
             except ValueError:
@@ -162,7 +231,7 @@ class Scanner:
             for link, text in page.links:
                 goes = self._resolve(base, link) if link else None
                 if goes is not None:
-                    self._enqueue(goes, text)
+                    self._enqueue(goes, " ".join(text))
                     self._parents(goes)
 
         self._parents(target)
@@ -171,7 +240,7 @@ class Scanner:
         if params and not risky(target):
             self._test("GET", parts.path, params, [name for name, _ in params])
         if page:
-            for form in page.forms[:MAX_FORMS]:
+            for form in page.forms:
                 self._form(url, base, form)
 
     def _parents(self, target):
@@ -181,10 +250,16 @@ class Scanner:
         """
         top = urlsplit(self.start).path.rsplit("/", 1)[0] + "/"
         path = urlsplit(target).path
-        while path.count("/") > 1:
-            path = path.rstrip("/").rsplit("/", 1)[0] + "/"
-            if path.startswith(top):
-                self._enqueue(path)
+        folders = path.rstrip("/").split("/")[1:-1]
+        if len(folders) > MAX_DEPTH:
+            self._incomplete(f"folders more than {MAX_DEPTH} deep were not asked for")
+        if path.count("/") < 2:
+            return
+        above = "/"
+        for folder in [None, *folders[:MAX_DEPTH]]:
+            above += "" if folder is None else folder + "/"
+            if above != path and above.startswith(top):
+                self._enqueue(above)
 
     # --- forms and parameters ------------------------------------------------
 
@@ -193,7 +268,9 @@ class Scanner:
         method = "POST" if form.method == "post" else "GET"
         shown = action if action is not None else form.action
         why = None
-        if action is None:
+        if form.cut:
+            why = "it is too big to read whole"
+        elif action is None:
             why = "it sends to another host or port"
         elif form.method not in ("get", "post"):
             why = f"method {form.method!r} is not sent"
@@ -209,11 +286,17 @@ class Scanner:
             why = "POST can change things; send it with --post-forms"
         entry = {"page": page_url, "action": shown, "method": method,
                  "parameters": sorted(form.fields), "sent": why is None}
-        if any(all(entry[k] == f[k] for k in ("action", "method", "parameters")) for f in self.report.forms):
+        key = (shown, method, tuple(entry["parameters"]))
+        if key in self.form_keys:
             return
+        if len(self.form_keys) >= MAX_FORMS:
+            self._incomplete(f"more than {MAX_FORMS} forms found, the rest were not sent")
+            return
+        self.form_keys.add(key)
+        entry["action"] = shown[:MAX_URL]
         self.report.forms.append(entry)
         if why:
-            _add(self.report.skipped, f"form {method} {shown}: {why}")
+            self._skip(f"form {method} {shown[:200]}: {why}")
             return
         path = urlsplit(action).path
         pairs = list(form.fields.items())
@@ -222,6 +305,12 @@ class Scanner:
             self._test("GET", path, pairs, form.testable)
         else:
             self._test("POST", action, pairs, form.testable)
+
+    def _check_whole(self, url, response):
+        if response.status in _REFUSED:
+            self._incomplete(f"{url}: the server answered {response.status} and did not take the request")
+        if response.truncated:
+            self._incomplete(f"{url}: only the first part of a very large response was read")
 
     def _send(self, method, path, pairs):
         encoded = urlencode(pairs)
@@ -232,15 +321,22 @@ class Scanner:
 
     def _test(self, method, path, pairs, names):
         url = self.origin.url(path)
-        names = [n for n in dict.fromkeys(names) if not any(s in n.lower() for s in _SECRET)]
+        wanted = []
+        for name in dict.fromkeys(names):
+            if any(s in name.lower() for s in _SECRET):
+                self._skip(f"parameter {name} of {url}: looks like a password or token")
+            else:
+                wanted.append(name)
+        names = wanted
         if len(names) > MAX_PARAMS:
             self._incomplete(f"{url}: only the first {MAX_PARAMS} parameters were tested")
+        shape = tuple(sorted({k for k, _ in pairs}))
         for name in names[:MAX_PARAMS]:
-            key = (method, path, name, tuple(sorted({k for k, _ in pairs})))
+            key = (method, path, name, shape)
             if key in self.tested:
                 continue
             self.tested.add(key)
-            _add(self.report.parameters, {"url": url, "method": method, "name": name})
+            self.report.parameters.append({"url": url, "method": method, "name": name})
             try:
                 self._probe(method, path, pairs, name)
             except RequestFailed as error:
@@ -253,13 +349,15 @@ class Scanner:
         def send(value):
             changed = [(k, value if k == name else v) for k, v in pairs]
             target, response = self._send(method, path, changed)
+            self._check_whole(url, response)
             sent = f"{method} {target}" if method == "GET" else f"{method} {target} with {urlencode(changed)}"
             return response, sent
 
         def found(check, confidence, sent, proof):
             same = (check, url, method, name)
-            if any((f.check, f.url, f.method, f.parameter) == same for f in self.report.findings):
+            if same in self.found:
                 return
+            self.found.add(same)
             self.report.findings.append(Finding(check, confidence, url, method, name, f"{sent} -> {proof}"))
 
         value, token = checks.xss_probe()

@@ -17,6 +17,7 @@ from . import __version__, netguard
 
 TIMEOUT = 10.0
 MAX_BYTES = 1024 * 1024
+MAX_URL = 2000
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -28,8 +29,8 @@ class RequestFailed(Exception):
     pass
 
 
-class OutOfTime(Exception):
-    pass
+class OutOfTime(BaseException):
+    """Not an Exception, so no "except Exception" on the way can swallow it."""
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,8 @@ class Origin:
 
 def parse(url):
     """Split a full http(s) URL into (Origin, request target)."""
+    if len(url) > MAX_URL:
+        raise BadURL(f"the URL is longer than {MAX_URL} characters")
     if not url or any(c.isspace() or not c.isprintable() for c in url) or "\\" in url:
         raise BadURL("the URL has spaces, backslashes or control characters")
     try:

@@ -145,8 +145,8 @@ def sql_error(body):
 # --- open redirect -----------------------------------------------------------
 
 REDIRECT_PROBES = (f"https://{PROBE_HOST}/", f"//{PROBE_HOST}/")
-# One bounded tag at a time: an open-ended pattern stalls on a hostile page.
-_META = re.compile(r"<meta\b[^<>]{0,500}>", re.I)
+# One tag at a time: an open-ended pattern stalls on a hostile page.
+_META = re.compile(r"<meta\b[^<>]*>", re.I)
 _IS_REFRESH = re.compile(r"http-equiv\s*=\s*[\"']?refresh", re.I)
 _REFRESH_URL = re.compile(r"url\s*=\s*[\"']?([^\"'>\s]+)", re.I)
 
