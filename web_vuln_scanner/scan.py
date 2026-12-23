@@ -95,6 +95,8 @@ class Scanner:
         # Dicts used as ordered sets: adding stays quick however many there are.
         self.skipped, self.incomplete = {}, {}
         self.form_keys, self.found, self.elsewhere = set(), set(), set()
+        self.listings = {}                            # path -> finding: sorted views are one folder
+        self.rows = set()                             # parameters already listed
 
     def run(self):
         try:
@@ -111,6 +113,7 @@ class Scanner:
             self._incomplete(f"time limit of {self.max_seconds:g}s reached (--max-seconds)")
         except netguard.Blocked as error:
             self._incomplete(str(error))
+        self.report.findings += self.listings.values()
         for missing, urls in self.headers.items():
             more = f" (and {len(urls) - 1} more pages)" if len(urls) > 1 else ""
             self.report.findings.append(Finding(
@@ -211,7 +214,11 @@ class Scanner:
                 self.headers.setdefault(missing, []).append(url)
         listing = checks.check_listing(response)
         if listing:
-            self.report.findings.append(Finding("directory-listing", listing[0], url, "GET", None, listing[1]))
+            path = urlsplit(target).path
+            held = self.listings.get(path)
+            # Keep the surest view of a folder.
+            if held is None or (listing[0] == CONFIRMED and held.confidence == POSSIBLE):
+                self.listings[path] = Finding("directory-listing", listing[0], url, "GET", None, listing[1])
         found = checks.sql_error(response.body)
         if found and not urlsplit(target).query:
             self.report.findings.append(Finding(
@@ -336,7 +343,9 @@ class Scanner:
             if key in self.tested:
                 continue
             self.tested.add(key)
-            self.report.parameters.append({"url": url, "method": method, "name": name})
+            if (method, url, name) not in self.rows:
+                self.rows.add((method, url, name))
+                self.report.parameters.append({"url": url, "method": method, "name": name})
             try:
                 self._probe(method, path, pairs, name)
             except RequestFailed as error:

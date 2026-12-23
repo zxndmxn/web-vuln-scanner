@@ -198,7 +198,7 @@ def missing_headers(response, https):
 
 _TITLE = re.compile(r"<title>\s*((?:index of|directory listing for)\s+/[^<]*)</title>", re.I)
 _HEADING = re.compile(r"<h1>\s*(?:index of|directory listing for)\s+/", re.I)
-_ENTRIES = re.compile(r"parent directory|<a href=\"\.\./\"|<hr>\s*<ul>|\?C=N;O=D", re.I)
+_ENTRIES = re.compile(r"parent directory|<a href=\"\.\./\"|<hr>\s*<ul>|\?C=[NMSD];O=[AD]", re.I)
 
 
 def check_listing(response):

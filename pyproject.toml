@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "web-vuln-scanner"
-version = "0.1.1"
+version = "0.1.2"
 description = "Find common web holes in a practice site you own, with proof and a fix."
 readme = "README.md"
 license = { text = "MIT" }
