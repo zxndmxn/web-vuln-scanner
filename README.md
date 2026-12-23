@@ -1,12 +1,23 @@
 # web-vuln-scanner
 
-**Point it at a practice site you own. It finds five common web holes, shows the proof and says how to fix each.**
+**Finds five common web holes on a practice site, shows the proof and says how to fix each.**
 
-<img src="docs/hero.svg" width="480" alt="A test tag comes back as a real element, so reflected XSS is confirmed; the escaped twin stays quiet">
+> **Only scan what you own or may test.** It connects to loopback and private addresses only. No flag changes that.
 
-It checks for reflected XSS, SQL error messages, open redirects, missing security headers and open folder listings.
+<img src="docs/hero.svg" width="480" alt="Five holes confirmed on the practice site's vulnerable pages, its five safe twins quiet">
 
-**Lab targets only.** It connects to loopback and private addresses and nothing else. No flag changes that.
+Reflected XSS, SQL error messages, open redirects, missing security headers and open folder listings.
+
+## Install
+
+Python 3.12+ on Linux or macOS, no third-party packages.
+
+```
+git clone https://github.com/zxndmxn/web-vuln-scanner
+cd web-vuln-scanner
+```
+
+Run it from there with `python3 -m web_vuln_scanner`, or `pipx install .` to add the `web-vuln-scanner` command.
 
 ## Try it
 
@@ -22,25 +33,12 @@ Scan it from another:
 python3 -m web_vuln_scanner http://127.0.0.1:8000/vuln/
 ```
 
-The end of the report (the test values are random each run):
+The last two of its five findings (test values are random each run):
 
 ```text
-Findings: 5
-[!] CONFIRMED  directory-listing
-    where: GET http://127.0.0.1:8000/vuln/files/
-    proof: page title: Index of /vuln/files, with the server's file list
-    fix:   Turn directory listing off (Apache: Options -Indexes, nginx: autoindex off) and remove files that should not be public.
-[!] CONFIRMED  missing-headers
-    where: GET http://127.0.0.1:8000/vuln/headers
-    proof: the response has no Content-Security-Policy, X-Content-Type-Options: nosniff, X-Frame-Options or CSP frame-ancestors, Referrer-Policy
-    fix:   Set these headers once in the web server or app so every response has them.
-[!] CONFIRMED  open-redirect
-    where: GET http://127.0.0.1:8000/vuln/redirect  parameter next
-    proof: GET /vuln/redirect?next=https%3A%2F%2Fwvs-probe.invalid%2F -> 302 with Location: https://wvs-probe.invalid/
-    fix:   Only redirect to a fixed list of places, or to paths that start with a single / and have no backslash. Do not send people to a URL taken from the request.
 [!] CONFIRMED  reflected-xss
     where: GET http://127.0.0.1:8000/vuln/xss  parameter q
-    proof: GET /vuln/xss?q=x%22%27+wvsaa78b3558%3D1+%3E%3Cwvsta78b3558%3E -> the test tag came back as a real element: le></head><body><p>You searched for x"' wvsaa78b3558=1 ><wvsta78b3558></p><input value="x"' w
+    proof: GET /vuln/xss?q=x%22%27+wvsa1e22b5d1%3D1+%3E%3Cwvst1e22b5d1%3E -> the test tag came back as a real element: le></head><body><p>You searched for x"' wvsa1e22b5d1=1 ><wvst1e22b5d1></p><input value="x"' w
     fix:   Escape the value for the place it lands in before putting it in the page (your template engine's auto-escaping does this), and quote every attribute.
 [!] CONFIRMED  sql-error
     where: GET http://127.0.0.1:8000/vuln/sql  parameter id
@@ -49,30 +47,18 @@ Findings: 5
 This covers five kinds of hole on the pages it reached. It is not proof there are no others.
 ```
 
-## Install
-
-Python 3.12+, no third-party packages.
-
-```
-git clone https://github.com/zxndmxn/web-vuln-scanner
-cd web-vuln-scanner
-python3 -m web_vuln_scanner http://127.0.0.1:8000/
-```
-
-`pipx install .` adds the `web-vuln-scanner` command.
-
 ## Use
 
 ```
 web-vuln-scanner URL [--post-forms] [--max-pages N] [--max-seconds S] [--delay S] [--json] [--no-color]
 ```
 
-## What it cannot find
+## Limits
 
-It reads HTML and never runs JavaScript, never logs in, and only looks for the five holes above. Nothing found is not proof there are none.
+It reads HTML and never runs JavaScript, never logs in, and looks only for the five holes above. **Nothing found is not proof there are none.**
 
 <details>
-<summary><b>The full list</b></summary>
+<summary><b>What it cannot find</b></summary>
 
 - **Single-page apps.** Links and forms built by JavaScript are not seen, and
   neither is DOM-based XSS or a redirect done in script.
@@ -196,7 +182,5 @@ and names that change to them must be refused.
 </details>
 
 ---
-
-Use it only on systems you own or are authorized to test.
 
 By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev) · [MIT](LICENSE)
